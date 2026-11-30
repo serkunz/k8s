@@ -1,0 +1,19 @@
+---
+- name: Python Oracle Skript ausfuehren
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  tasks:
+    - name: Python-Datenbankskript starten
+      ansible.builtin.command:
+        cmd: /usr/bin/python3.11 ./oracle_app.py
+      environment:
+        DB_USER: "system"
+        DB_PASSWORD: "oracle"
+        DB_DSN: "192.168.122.1:1521/FREEPDB1"
+      register: py_output
+
+    - name: Ausgabe des Python-Skripts anzeigen
+      ansible.builtin.debug:
+        var: py_output.stdout_lines

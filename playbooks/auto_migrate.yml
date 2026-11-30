@@ -1,0 +1,41 @@
+---
+- name: Vollautomatische Schema- & Daten-Migration (Oracle -> PostgreSQL)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    ora_user: "system"
+    ora_pwd: "oracle"
+    ora_dsn: "192.168.122.1:1521/FREEPDB1"
+    ora_schema: "SYSTEM"
+    tables_to_migrate: "ANSIBLE_TEST,KUNDEN_AUTO"
+
+    pg_host: "127.0.0.1"
+    pg_port: "5432"
+    pg_db: "pgsdb"
+    pg_user: "pgs"
+    pg_pwd: "pgs"
+
+  tasks:
+    - name: 1. Schema automatisch erstellen, Daten kopieren & pruefen
+      ansible.builtin.command:
+        cmd: /usr/bin/python3.11 ./auto_migrate.py
+      environment:
+        ORA_USER: "{{ ora_user }}"
+        ORA_PWD: "{{ ora_pwd }}"
+        ORA_DSN: "{{ ora_dsn }}"
+        ORA_SCHEMA: "{{ ora_schema }}"
+        TABLES: "{{ tables_to_migrate }}"
+        PG_DSN: "postgresql://{{ pg_user }}:{{ pg_pwd }}@{{ pg_host }}:{{ pg_port }}/{{ pg_db }}"
+      register: migrate_out
+
+    - name: 2. PostgreSQL Statistiken aktualisieren
+      ansible.builtin.command:
+        cmd: "psql -h {{ pg_host }} -p {{ pg_port }} -U {{ pg_user }} -d {{ pg_db }} -c 'VACUUM ANALYZE;'"
+      environment:
+        PGPASSWORD: "{{ pg_pwd }}"
+
+    - name: 3. Migrationsbericht anzeigen
+      ansible.builtin.debug:
+        msg: "{{ migrate_out.stdout | from_json }}"

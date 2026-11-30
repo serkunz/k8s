@@ -1,0 +1,27 @@
+---
+- name: Oracle & PostgreSQL Synchronisation via Python
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    ora_user: "system"
+    ora_pwd: "oracle"
+    ora_dsn: "192.168.122.1:1521/FREEPDB1"
+    pg_dsn: "postgresql://pgs:pgs@127.0.0.1:5432/pgsdb"
+
+  tasks:
+    - name: Python Sync-Skript (Oracle <-> PostgreSQL) ausfuehren
+      ansible.builtin.command:
+        cmd: /usr/bin/python3.11 ./db_sync.py
+      environment:
+        ORA_USER: "{{ ora_user }}"
+        ORA_PWD: "{{ ora_pwd }}"
+        ORA_DSN: "{{ ora_dsn }}"
+        PG_DSN: "{{ pg_dsn }}"
+      register: sync_output
+      changed_when: (sync_output.stdout | from_json).synced_rows > 0
+
+    - name: Synchronisations-Bericht ausgeben
+      ansible.builtin.debug:
+        msg: "{{ sync_output.stdout | from_json }}"

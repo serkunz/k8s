@@ -1,0 +1,28 @@
+---
+- name: Oracle DB Skript ausfuehren
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    db_user: "system"
+    db_password: "oracle"
+    db_dsn: "192.168.122.1:1521/FREEPDB1"
+    sql_file: "./abfrage.sql"
+
+  tasks:
+    - name: SQL-Skript ausfuehren
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3.11
+          - ./run_sql.py
+          - "{{ db_user }}"
+          - "{{ db_password }}"
+          - "{{ db_dsn }}"
+          - "{{ sql_file }}"
+      register: db_result
+      changed_when: false
+
+    - name: Ergebnis anzeigen
+      ansible.builtin.debug:
+        msg: "{{ db_result.stdout | from_json }}"
