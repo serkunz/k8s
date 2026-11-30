@@ -7,7 +7,7 @@
   tasks:
     - name: Python-Datenbankskript starten
       ansible.builtin.command:
-        cmd: /usr/bin/python3.11 ./oracle_app.py
+        cmd: /usr/bin/python3.11 ./scripts/oracle_app.py
       environment:
         DB_USER: "system"
         DB_PASSWORD: "oracle"
