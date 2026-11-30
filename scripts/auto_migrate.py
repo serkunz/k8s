@@ -42,7 +42,10 @@ def get_primary_keys(ora_cur, schema, table_name):
           AND cons.constraint_type = 'P'
         ORDER BY cols.position
     """, [schema, table_name])
-    return [row.lower() for row in ora_cur.fetchall()]
+    pks = []
+    for (col_name,) in ora_cur.fetchall():
+        pks.append(col_name.lower())
+    return pks
 
 def auto_create_pg_table(ora_cur, pg_cur, schema, table_name):
     pg_table = table_name.lower()
@@ -79,10 +82,8 @@ def migrate_table(ora_cur, pg_cur, schema, table_name):
     col_names = auto_create_pg_table(ora_cur, pg_cur, schema, table_name)
     col_list = ", ".join(col_names)
 
-    # Zieltabelle vor dem Laden leeren (Idempotenz)
     pg_cur.execute(f"TRUNCATE TABLE {pg_table} CASCADE;")
 
-    # Daten streamen
     ora_cur.execute(f"SELECT {col_list} FROM {schema}.{table_name}")
     with pg_cur.copy(f"COPY {pg_table} ({col_list}) FROM STDIN") as copy:
         while True:
@@ -92,12 +93,11 @@ def migrate_table(ora_cur, pg_cur, schema, table_name):
             for row in rows:
                 copy.write_row(row)
 
-    # Validierung
     ora_cur.execute(f"SELECT COUNT(*) FROM {schema}.{table_name}")
-    ora_count = ora_cur.fetchone()
+    (ora_count,) = ora_cur.fetchone()
 
     pg_cur.execute(f"SELECT COUNT(*) FROM {pg_table}")
-    pg_count = pg_cur.fetchone()
+    (pg_count,) = pg_cur.fetchone()
 
     return {
         "table": pg_table,
