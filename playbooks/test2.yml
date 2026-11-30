@@ -8,14 +8,14 @@
     db_user: "system"
     db_password: "oracle"
     db_dsn: "192.168.122.1:1521/FREEPDB1"
-    sql_file: "./sql/abfrage.sql"
+    sql_file: "{{ playbook_dir }}/../sql/abfrage.sql"
 
   tasks:
     - name: SQL-Skript ausfuehren
       ansible.builtin.command:
         argv:
           - /usr/bin/python3.11
-          - ./scripts/run_sql.py
+          - {{ playbook_dir }}/../scripts/run_sql.py
           - "{{ db_user }}"
           - "{{ db_password }}"
           - "{{ db_dsn }}"

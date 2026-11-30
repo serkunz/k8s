@@ -13,7 +13,7 @@
   tasks:
     - name: Python Sync-Skript (Oracle <-> PostgreSQL) ausfuehren
       ansible.builtin.command:
-        cmd: /usr/bin/python3.11 ./scripts/db_sync.py
+        cmd: /usr/bin/python3.11 {{ playbook_dir }}/../scripts/db_sync.py
       environment:
         ORA_USER: "{{ ora_user }}"
         ORA_PWD: "{{ ora_pwd }}"
