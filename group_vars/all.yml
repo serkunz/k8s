@@ -1,0 +1,7 @@
+oracle_service_name: "oracle-free-23ai"
+postgres_service_name: "postgresql"
+
+k8s_namespace: "oracle-lab"
+oracle_pwd: "OracleLab2026!"
+oracle_nodeport: 31521
+oracle_memory_limit: "1600Mi"

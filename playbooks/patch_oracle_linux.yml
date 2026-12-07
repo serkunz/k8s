@@ -1,0 +1,56 @@
+---
+- name: Oracle Linux Patch Analysis
+  hosts: local
+  gather_facts: true
+
+  tasks:
+
+    - name: Verify Oracle Linux version
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == "OracleLinux"
+          - ansible_distribution_major_version == "8"
+        fail_msg: "Dieses Playbook ist für Oracle Linux 8 vorgesehen."
+
+    - name: Show operating system
+      ansible.builtin.debug:
+        msg: "{{ ansible_distribution }} {{ ansible_distribution_version }}"
+
+    - name: Show enabled DNF repositories
+      ansible.builtin.command:
+        argv:
+          - dnf
+          - repolist
+      register: repo_list
+      changed_when: false
+
+    - name: Display repositories
+      ansible.builtin.debug:
+        var: repo_list.stdout_lines
+
+    - name: Check available package updates
+      ansible.builtin.command:
+        argv:
+          - dnf
+          - check-update
+      register: update_check
+      changed_when: false
+      failed_when: update_check.rc not in [0, 100]
+
+    - name: Display available updates
+      ansible.builtin.debug:
+        var: update_check.stdout_lines
+
+    - name: Show security errata summary
+      ansible.builtin.command:
+        argv:
+          - dnf
+          - updateinfo
+          - summary
+      register: security_summary
+      changed_when: false
+      failed_when: false
+
+    - name: Display errata summary
+      ansible.builtin.debug:
+        var: security_summary.stdout_lines

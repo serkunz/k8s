@@ -1,0 +1,185 @@
+---
+- name: Ressourcenschonendes Kubernetes (k3s) und Oracle 23ai auf Oracle Linux
+  hosts: vm_local
+  become: true
+
+  tasks:
+    - name: Bestehenden lokalen Oracle-Dienst stoppen
+      ansible.builtin.systemd:
+        name: "{{ oracle_service_name }}"
+        state: stopped
+      failed_when: false
+
+    - name: Bestehenden lokalen PostgreSQL-Dienst stoppen
+      ansible.builtin.systemd:
+        name: "{{ postgres_service_name }}"
+        state: stopped
+      failed_when: false
+
+    - name: Firewall-Ports für k3s API, Pod-Netzwerk und Oracle NodePort öffnen
+      ansible.posix.firewalld:
+        port: "{{ item }}"
+        permanent: true
+        state: enabled
+        immediate: true
+      loop:
+        - "6443/tcp"
+        - "10250/tcp"
+        - "{{ oracle_nodeport }}/tcp"
+      failed_when: false
+
+    - name: Pod- und Service-CIDR in firewalld vertrauen
+      ansible.posix.firewalld:
+        zone: trusted
+        source: "{{ item }}"
+        permanent: true
+        state: enabled
+        immediate: true
+      loop:
+        - "10.42.0.0/16"
+        - "10.43.0.0/16"
+      failed_when: false
+
+    - name: Swap deaktivieren
+      ansible.builtin.command: swapoff -a
+      changed_when: false
+
+    - name: k3s installieren (ohne Traefik Ingress)
+      ansible.builtin.shell: |
+        curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--disable=traefik" sh -
+      args:
+        creates: /usr/local/bin/k3s
+
+    - name: .kube Verzeichnis für User ansible erstellen
+      ansible.builtin.file:
+        path: /home/ansible/.kube
+        state: directory
+        owner: ansible
+        group: ansible
+        mode: '0755'
+
+    - name: kubeconfig für User ansible kopieren
+      ansible.builtin.copy:
+        src: /etc/rancher/k3s/k3s.yaml
+        dest: /home/ansible/.kube/config
+        remote_src: true
+        owner: ansible
+        group: ansible
+        mode: '0600'
+
+    - name: Namespace für Oracle erstellen
+      become: false
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: "{{ k8s_namespace }}"
+
+    - name: Secret für Oracle SYS/SYSTEM Passwort anlegen
+      become: false
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: oracle-secret
+            namespace: "{{ k8s_namespace }}"
+          type: Opaque
+          stringData:
+            ORACLE_PWD: "{{ oracle_pwd }}"
+
+    - name: PersistentVolumeClaim für Oracle Datenbank-Dateien anlegen
+      become: false
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: oracle-data-pvc
+            namespace: "{{ k8s_namespace }}"
+          spec:
+            accessModes:
+              - ReadWriteOnce
+            resources:
+              requests:
+                storage: 15Gi
+
+    - name: Oracle 23ai Free Deployment ausrollen
+      become: false
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: oracle-23ai
+            namespace: "{{ k8s_namespace }}"
+          spec:
+            replicas: 1
+            strategy:
+              type: Recreate
+            selector:
+              matchLabels:
+                app: oracle-23ai
+            template:
+              metadata:
+                labels:
+                  app: oracle-23ai
+              spec:
+                securityContext:
+                  fsGroup: 54321
+                initContainers:
+                  - name: fix-permissions
+                    image: container-registry.oracle.com/database/free:latest
+                    imagePullPolicy: IfNotPresent
+                    securityContext:
+                      runAsUser: 0
+                    command: ["sh", "-c", "chown -R 54321:54321 /opt/oracle/oradata && chmod 755 /opt/oracle/oradata"]
+                    volumeMounts:
+                      - name: oracle-data
+                        mountPath: /opt/oracle/oradata
+                containers:
+                  - name: oracle-23ai
+                    image: container-registry.oracle.com/database/free:latest
+                    ports:
+                      - containerPort: 1521
+                    envFrom:
+                      - secretRef:
+                          name: oracle-secret
+                    resources:
+                      requests:
+                        memory: "1024Mi"
+                        cpu: "1000m"
+                      limits:
+                        memory: "{{ oracle_memory_limit }}"
+                        cpu: "1500m"
+                    volumeMounts:
+                      - name: oracle-data
+                        mountPath: /opt/oracle/oradata
+                volumes:
+                  - name: oracle-data
+                    persistentVolumeClaim:
+                      claimName: oracle-data-pvc
+
+    - name: NodePort Service für externen Zugriff anlegen
+      become: false
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: oracle-23ai-svc
+            namespace: "{{ k8s_namespace }}"
+          spec:
+            type: NodePort
+            selector:
+              app: oracle-23ai
+            ports:
+              - port: 1521
+                targetPort: 1521
+                nodePort: "{{ oracle_nodeport }}"

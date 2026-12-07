@@ -9,7 +9,7 @@
     ora_pwd: "oracle"
     ora_dsn: "192.168.122.1:1521/FREEPDB1"
     ora_schema: "SYSTEM"
-    tables_to_migrate: "ANSIBLE_TEST,KUNDEN_AUTO"
+    tables_to_migrate: "ANSIBLE_TEST,KUNDEN_AUTO,BESTELLUNGEN_AUTO"
 
     pg_host: "127.0.0.1"
     pg_port: "5432"

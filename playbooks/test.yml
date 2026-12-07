@@ -1,32 +1,13 @@
 ---
-- name: Oracle DB Verbindung und SQL-Skript ausfuehren
-  hosts: localhost
-  connection: local
-  gather_facts: false
-
-  vars:
-    db_user: "system"
-    db_password: "oracle"
-    db_dsn: "192.168.122.1:1521/FREEPDB1"   # Host:Port/Service_Name
-    sql_file: "{{ playbook_dir }}/../sql/abfrage.sql"
+- name: Mein erstes Ansible Playbook
+  hosts: local
+  gather_facts: true
 
   tasks:
-    - name: SQL-Skript gegen Oracle DB ausfuehren
-      ansible.builtin.command:
-        cmd: /usr/bin/python3.11 -c "
-          import oracledb, json;
-          sql = open('{{ sql_file }}').read().strip().rstrip(';');
-          conn = oracledb.connect(user='{{ db_user }}', password='{{ db_password }}', dsn='{{ db_dsn }}');
-          cur = conn.cursor();
-          cur.execute(sql);
-          rows = cur.fetchall();
-          print(json.dumps(rows, default=str));
-          conn.close()"
-      register: db_result
-      changed_when: false
- 
-
-    - name: Ergebnis der Datenbankabfrage anzeigen
+    - name: Hostname anzeigen
       ansible.builtin.debug:
-        msg: "{{ db_result.stdout | from_json }}"
+        msg: "Ansible läuft auf {{ inventory_hostname }}"
 
+    - name: Betriebssystem anzeigen
+      ansible.builtin.debug:
+        msg: "Betriebssystem: {{ ansible_distribution }} {{ ansible_distribution_version }}"

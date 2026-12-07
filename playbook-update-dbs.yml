@@ -1,0 +1,35 @@
+---
+- name: System-, Oracle 23ai- und PostgreSQL-Release-Updates auf Oracle Linux
+  hosts: vm_local
+  become: true
+
+  tasks:
+    - name: 1. Vor dem Update sicherstellen, dass lokale DB-Dienste gestoppt sind
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: stopped
+      loop:
+        - oracle-free-23ai
+        - postgresql
+      failed_when: false
+
+    - name: 2. Alle System-, Oracle 23ai- und PostgreSQL-Pakete via DNF aktualisieren
+      ansible.builtin.command: dnf update -y
+      register: dnf_result
+      changed_when: "'Complete!' in dnf_result.stdout and 'Nothing to do.' not in dnf_result.stdout"
+
+    - name: 3. Prüfen, ob ein Neustart (z. B. wegen Kernel-Update) nötig ist
+      ansible.builtin.command: needs-restarting -r
+      register: reboot_check
+      failed_when: false
+      changed_when: false
+
+    - name: 4. Hinweis zu Kernel-Neustart ausgeben
+      ansible.builtin.debug:
+        msg: "WICHTIG: Kernel oder Systembibliotheken wurden aktualisiert. Ein Reboot der VM wird empfohlen."
+      when: reboot_check.rc == 1
+
+    - name: 5. Lokale SysV-Oracle-Instanz nach RPM-Update wieder auf 'off' setzen (RAM-Schutz)
+      ansible.builtin.command: chkconfig oracle-free-23ai off
+      failed_when: false
+      changed_when: false
