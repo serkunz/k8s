@@ -1,0 +1,58 @@
+---
+- name: Dynamisches Read/Write-Service-Routing (VIP-Simulation auf Port 30434)
+  hosts: vm_local
+  become: false
+  vars:
+    k8s_namespace: "postgres-lab"
+
+  tasks:
+    - name: 1. Recovery-Status von postgres-db prüfen (f = Primary, t = Replica)
+      ansible.builtin.command: >
+        kubectl exec deployment/postgres-db -n {{ k8s_namespace }} --
+        psql -U admin -d labdb -t -A -c "SELECT pg_is_in_recovery();"
+      register: db_rec
+      changed_when: false
+
+    - name: 2. Aktiven Primary-App-Label bestimmen
+      ansible.builtin.set_fact:
+        active_primary_app: "{{ 'postgres-replica' if db_rec.stdout.strip() == 't' else 'postgres-db' }}"
+
+    - name: 3. Read/Write-Service (Port 30434) auf aktuellen Primary lenken
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: postgres-rw-svc
+            namespace: "{{ k8s_namespace }}"
+          spec:
+            type: NodePort
+            selector:
+              app: "{{ active_primary_app }}"
+            ports:
+              - port: 5432
+                targetPort: 5432
+                nodePort: 30434
+
+    - name: 4. Read-Only-Service (Port 30435) auf aktuelle Replica lenken
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: postgres-ro-svc
+            namespace: "{{ k8s_namespace }}"
+          spec:
+            type: NodePort
+            selector:
+              app: "{{ 'postgres-db' if active_primary_app == 'postgres-replica' else 'postgres-replica' }}"
+            ports:
+              - port: 5432
+                targetPort: 5432
+                nodePort: 30435
+
+    - name: 5. Aktuelles Routing anzeigen
+      ansible.builtin.debug:
+        msg: "Routing aktiv: Write-Port 30434 -> {{ active_primary_app }} | Read-Port 30435 -> {{ 'postgres-db' if active_primary_app == 'postgres-replica' else 'postgres-replica' }}"

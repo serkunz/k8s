@@ -40,3 +40,8 @@ Umfassende Automatisierung für **Kubernetes (k3s)**, **Oracle Database 23ai Fre
 | :--- | :--- | :--- |
 | **`playbook-k8s-pg-ha.yml`** | Richtet PostgreSQL Streaming Replication (Primary + Read-Replica auf Port `30433`) ein. | `ansible-playbook -i inventory.ini playbooks/playbook-k8s-pg-ha.yml` |
 | **`playbook-k8s-pg-failover.yml`** | Simuliert Primary-Ausfall und befördert die Replica per `pg_promote()` zum neuen Primary. | `ansible-playbook -i inventory.ini playbooks/playbook-k8s-pg-failover.yml` |
+
+| **`playbook-k8s-pg-switchover.yml`** | Führt einen geordneten Switchover & Rejoin eines ausgefallenen Primary durch. | `ansible-playbook -i inventory.ini playbooks/playbook-k8s-pg-switchover.yml` |
+| **`playbook-k8s-pg-route.yml`** | Routet feste Service-Ports (`30434` R/W, `30435` R/O) dynamisch auf Primary & Replica. | `ansible-playbook -i inventory.ini playbooks/playbook-k8s-pg-route.yml` |
+| **`playbook-k8s-pg-rolling-update.yml`** | Out-of-Place Rolling Update (zuerst Replica + Health-Check, danach Primary). | `ansible-playbook -i inventory.ini playbooks/playbook-k8s-pg-rolling-update.yml --ask-become-pass` |
+| **`playbook-migrate-oracle-to-k8s.yml`** | Ressourcenschonende 2-Phasen-Migration (Oracle 23ai -> Staging -> K8s PostgreSQL). | `ansible-playbook -i inventory.ini playbooks/playbook-migrate-oracle-to-k8s.yml --ask-become-pass` |

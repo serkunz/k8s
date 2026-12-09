@@ -1,0 +1,79 @@
+---
+- name: Ressourcenschonende 2-Phasen-Migration (Oracle 23ai -> Kubernetes PostgreSQL)
+  hosts: vm_local
+  become: false
+  vars:
+    ora_user: "system"
+    ora_pwd: "oracle"
+    ora_dsn: "localhost:1521/FREEPDB1"
+    ora_schema: "SYSTEM"
+    # Kommagetrennte Liste der zu migrierenden Oracle-Tabellen (z. B. -e "migrate_tables=KUNDEN,AUFTRAEGE")
+    migrate_tables: "ANSIBLE_TEST,KUNDEN_AUTO,BESTELLUNGEN_AUTO"
+    pg_dsn: "postgresql://admin:PostgresLab2026!@localhost:30434/labdb"
+
+  tasks:
+    # --- PHASE 1: ORACLE STARTEN, EXPORTIEREN, ORACLE STOPPEN ---
+    - name: "1. [Phase 1] Kubernetes (k3s) stoppen, um RAM für Oracle 23ai freizugeben"
+      become: true
+      ansible.builtin.systemd:
+        name: k3s
+        state: stopped
+
+    - name: "2. [Phase 1] Lokale Oracle 23ai Instanz starten"
+      become: true
+      ansible.builtin.command: /etc/init.d/oracle-free-23ai start
+      changed_when: true
+
+    - name: "3. [Phase 1] Warten, bis Oracle Listener (Port 1521) bereit ist"
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 1521
+        timeout: 90
+
+    - name: "4. [Phase 1] Tabellen aus Oracle 23ai ins Staging (/tmp/oracle_staging) exportieren"
+      ansible.builtin.command: /usr/bin/python3.11 {{ playbook_dir }}/../scripts/migrate_staged.py export
+      environment:
+        ORA_USER: "{{ ora_user }}"
+        ORA_PWD: "{{ ora_pwd }}"
+        ORA_DSN: "{{ ora_dsn }}"
+        ORA_SCHEMA: "{{ ora_schema }}"
+        MIGRATE_TABLES: "{{ migrate_tables }}"
+      register: export_out
+      changed_when: true
+
+    - name: "5. [Phase 1] Export-Ergebnis anzeigen"
+      ansible.builtin.debug:
+        var: export_out.stdout_lines
+
+    - name: "6. [Phase 1] Lokale Oracle 23ai Instanz wieder stoppen (RAM freigeben)"
+      become: true
+      ansible.builtin.command: /etc/init.d/oracle-free-23ai stop
+      changed_when: true
+
+    # --- PHASE 2: KUBERNETES STARTEN & IN AKTIVEN PRIMARY IMPORTIEREN ---
+    - name: "7. [Phase 2] Kubernetes (k3s) wieder starten"
+      become: true
+      ansible.builtin.systemd:
+        name: k3s
+        state: started
+
+    - name: "8. [Phase 2] Warten, bis Kubernetes API (Port 6443) und PostgreSQL bereit sind"
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ item }}"
+        timeout: 90
+      loop:
+        - 6443
+        - 30434
+
+    - name: "9. [Phase 2] Exportierte Daten per COPY in Kubernetes PostgreSQL (Port 30434) importieren"
+      ansible.builtin.command: /usr/bin/python3.11 {{ playbook_dir }}/../scripts/migrate_staged.py import
+      environment:
+        PG_DSN: "{{ pg_dsn }}"
+        MIGRATE_TABLES: "{{ migrate_tables }}"
+      register: import_out
+      changed_when: true
+
+    - name: "10. [Phase 2] Migrations-Report ausgeben"
+      ansible.builtin.debug:
+        var: import_out.stdout_lines
