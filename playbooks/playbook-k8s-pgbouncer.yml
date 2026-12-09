@@ -1,0 +1,67 @@
+---
+- name: PgBouncer Connection Pooler im Kubernetes-Cluster deployen
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    k8s_namespace: postgres-lab
+    pg_user: admin
+    pg_db: labdb
+    pg_password: "{{ lookup('env', 'PGPASSWORD') | default('postgresk', true) }}"
+
+  tasks:
+    - name: 1. PgBouncer Deployment & Service anwenden
+      ansible.builtin.shell: |
+        cat << 'K8S' | kubectl apply -n {{ k8s_namespace }} -f -
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: pgbouncer
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: pgbouncer
+          template:
+            metadata:
+              labels:
+                app: pgbouncer
+            spec:
+              containers:
+                - name: pgbouncer
+                  image: edoburu/pgbouncer:latest
+                  ports:
+                    - containerPort: 5432
+                  env:
+                    - name: DB_USER
+                      value: "{{ pg_user }}"
+                    - name: DB_PASSWORD
+                      value: "{{ pg_password }}"
+                    - name: DB_HOST
+                      value: "postgres-rw-svc"
+                    - name: DB_NAME
+                      value: "{{ pg_db }}"
+                    - name: POOL_MODE
+                      value: "transaction"
+                    - name: MAX_CLIENT_CONN
+                      value: "200"
+                    - name: DEFAULT_POOL_SIZE
+                      value: "20"
+                    - name: AUTH_TYPE
+                      value: "scram-sha-256"
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: pgbouncer-svc
+        spec:
+          selector:
+            app: pgbouncer
+          ports:
+            - port: 5432
+              targetPort: 5432
+        K8S
+
+    - name: 2. Warten, bis PgBouncer bereit ist
+      ansible.builtin.command: >
+        kubectl rollout status deployment/pgbouncer -n {{ k8s_namespace }} --timeout=90s

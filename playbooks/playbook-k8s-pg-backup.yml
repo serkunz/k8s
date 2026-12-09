@@ -1,0 +1,44 @@
+---
+- name: PostgreSQL Backup (Custom Format Dump) erstellen
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  vars:
+    k8s_namespace: postgres-lab
+    pg_user: admin
+    pg_db: labdb
+    pg_password: "{{ lookup('env', 'PGPASSWORD') | default('postgresk', true) }}"
+    backup_dir: "{{ ansible_env.HOME }}/pg-backups"
+    timestamp: "{{ ansible_date_time.iso8601_basic_short }}"
+
+  tasks:
+    - name: 1. Lokales Backup-Verzeichnis sicherstellen
+      ansible.builtin.file:
+        path: "{{ backup_dir }}"
+        state: directory
+        mode: "0750"
+
+    - name: 2. Komprimiertes pg_dump (-Fc) vom aktiven Primary ziehen
+      ansible.builtin.shell: |
+        kubectl exec deployment/postgres-db -n {{ k8s_namespace }} -- \
+          env PGPASSWORD="{{ pg_password }}" pg_dump -h postgres-rw-svc -U {{ pg_user }} -d {{ pg_db }} -Fc \
+          > "{{ backup_dir }}/{{ pg_db }}_{{ timestamp }}.dump"
+      args:
+        executable: /bin/bash
+
+    - name: 3. Backups älter als 7 Tage aufräumen
+      ansible.builtin.find:
+        paths: "{{ backup_dir }}"
+        patterns: "*.dump"
+        age: "7d"
+      register: old_backups
+
+    - name: 4. Veraltete Backups löschen
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ old_backups.files }}"
+
+    - name: 5. Backup-Bestätigung ausgeben
+      ansible.builtin.debug:
+        msg: "Backup erfolgreich gespeichert: {{ backup_dir }}/{{ pg_db }}_{{ timestamp }}.dump"
