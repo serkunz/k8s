@@ -46,8 +46,10 @@
 
     - name: K3s installieren (ohne Traefik Ingress)
       ansible.builtin.shell: |
+        set -o pipefail
         curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--disable=traefik" sh -
       args:
+        executable: /bin/bash
         creates: /usr/local/bin/k3s
 
     - name: .kube Verzeichnis für User ansible erstellen
