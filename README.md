@@ -1,4 +1,4 @@
-[![Ansible & Python CI Check](https://github.com)](https://github.com)
+[![Ansible [![Ansible & Python CI Check](https://github.com)](https://github.com) Python CI Check](https://github.com)](https://github.com)
 
 # Ansible, Kubernetes (k3s) & Database Automation Lab
 
