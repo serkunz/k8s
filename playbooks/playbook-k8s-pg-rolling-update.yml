@@ -1,0 +1,91 @@
+---
+- name: Out-of-Place Rolling Update (Zuerst Replica, nach Prüfung Primary)
+  hosts: vm_local
+  become: false
+  vars:
+    k8s_namespace: "postgres-lab"
+    target_image: "postgres:16-alpine"
+
+  tasks:
+    - name: 1. Neues Release-Image im Hintergrund herunterladen (Out-of-Place)
+      become: true
+      ansible.builtin.command: "/usr/local/bin/k3s crictl pull docker.io/library/{{ target_image }}"
+      register: pull_res
+      changed_when: "'Image is up to date' not in pull_res.stdout"
+
+    - name: 2. Aktuelle Rolle von postgres-db ermitteln (f = Primary, t = Replica)
+      ansible.builtin.command: >
+        kubectl exec deployment/postgres-db -n {{ k8s_namespace }} --
+        psql -U admin -d labdb -t -A -c "SELECT pg_is_in_recovery();"
+      register: db_recovery
+      changed_when: false
+
+    - name: 3. Replica- und Primary-Deployment dynamisch zuweisen
+      ansible.builtin.set_fact:
+        replica_deploy: "{{ 'postgres-db' if db_recovery.stdout.strip() == 't' else 'postgres-replica' }}"
+        primary_deploy: "{{ 'postgres-replica' if db_recovery.stdout.strip() == 't' else 'postgres-db' }}"
+
+    - name: 4. Erkannte Rollen vor dem Update anzeigen
+      ansible.builtin.debug:
+        msg: "Starte Out-of-Place Update -> Zuerst Replica ({{ replica_deploy }}), danach Primary ({{ primary_deploy }})"
+
+    # --- PHASE 1: REPLICA AKTUALISIEREN & VERIFIZIEREN ---
+    - name: "5. [Phase 1] Replica ({{ replica_deploy }}) auf neues Image aktualisieren"
+      ansible.builtin.command: "kubectl set image deployment/{{ replica_deploy }} *={{ target_image }} -n {{ k8s_namespace }}"
+      changed_when: true
+
+    - name: "6. [Phase 1] Rolling Restart der Replica ({{ replica_deploy }}) auslösen"
+      ansible.builtin.command: "kubectl rollout restart deployment/{{ replica_deploy }} -n {{ k8s_namespace }}"
+      changed_when: true
+
+    - name: "7. [Phase 1] Warten, bis Replica ({{ replica_deploy }}) wieder bereit ist"
+      ansible.builtin.command: "kubectl rollout status deployment/{{ replica_deploy }} -n {{ k8s_namespace }} --timeout=90s"
+      changed_when: false
+
+    - name: "8. [Phase 1] Health-Check: Prüfen, ob Replica im Recovery-Modus läuft und streamt"
+      ansible.builtin.command: >
+        kubectl exec deployment/{{ replica_deploy }} -n {{ k8s_namespace }} --
+        psql -U admin -d labdb -t -A -c "SELECT pg_is_in_recovery();"
+      register: replica_health
+      until: replica_health.stdout.strip() == "t"
+      retries: 6
+      delay: 3
+      changed_when: false
+
+    # --- PHASE 2: PRIMARY AKTUALISIEREN (NUR WENN REPLICA OK WAR) ---
+    - name: "9. [Phase 2] Replica OK -> Jetzt Primary ({{ primary_deploy }}) auf neues Image aktualisieren"
+      ansible.builtin.command: "kubectl set image deployment/{{ primary_deploy }} *={{ target_image }} -n {{ k8s_namespace }}"
+      changed_when: true
+
+    - name: "10. [Phase 2] Rolling Restart des Primary ({{ primary_deploy }}) auslösen"
+      ansible.builtin.command: "kubectl rollout restart deployment/{{ primary_deploy }} -n {{ k8s_namespace }}"
+      changed_when: true
+
+    - name: "11. [Phase 2] Warten, bis Primary ({{ primary_deploy }}) wieder bereit ist"
+      ansible.builtin.command: "kubectl rollout status deployment/{{ primary_deploy }} -n {{ k8s_namespace }} --timeout=90s"
+      changed_when: false
+
+    - name: "12. Abschlussprüfung: Streaming-Status und neue PostgreSQL-Version auf Primary"
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - exec
+          - "deployment/{{ primary_deploy }}"
+          - -n
+          - "{{ k8s_namespace }}"
+          - --
+          - psql
+          - -U
+          - admin
+          - -d
+          - labdb
+          - -c
+          - "SELECT version();"
+          - -c
+          - "SELECT client_addr, state, sync_state FROM pg_stat_replication;"
+      register: final_status
+      changed_when: false
+
+    - name: 13. Update-Ergebnis ausgeben
+      ansible.builtin.debug:
+        var: final_status.stdout_lines
