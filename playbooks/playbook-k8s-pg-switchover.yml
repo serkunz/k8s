@@ -1,0 +1,87 @@
+---
+- name: PostgreSQL Switchover (Alten Primary als Replica wiederherstellen und Rollen tauschen)
+  hosts: vm_local
+  become: false
+  vars:
+    k8s_namespace: "postgres-lab"
+
+  tasks:
+    - name: 1. Sicherstellen, dass der alte Primary (postgres-db) gestoppt ist
+      ansible.builtin.command: kubectl scale deployment/postgres-db --replicas=0 -n {{ k8s_namespace }}
+      changed_when: true
+
+    - name: 2. Warten, bis postgres-db komplett beendet ist
+      ansible.builtin.command: kubectl rollout status deployment/postgres-db -n {{ k8s_namespace }} --timeout=60s
+      changed_when: false
+
+    - name: 3. Auf dem aktuell aktiven Master (postgres-replica) Replikationsrechte prüfen
+      ansible.builtin.command: >
+        kubectl exec deployment/postgres-replica -n {{ k8s_namespace }} --
+        sh -c "grep -q 'replication replicator' /var/lib/postgresql/data/pg_hba.conf ||
+        echo 'host replication replicator 0.0.0.0/0 scram-sha-256' >> /var/lib/postgresql/data/pg_hba.conf"
+      changed_when: true
+
+    - name: 4. Konfiguration auf dem aktuellen Master neu laden (pg_reload_conf)
+      ansible.builtin.command: >
+        kubectl exec deployment/postgres-replica -n {{ k8s_namespace }} --
+        psql -U admin -d labdb -c "SELECT pg_reload_conf();"
+      changed_when: true
+
+    - name: 5. Datenverzeichnis von postgres-db als neue Replica vom aktuellen Master klonen
+      kubernetes.core.k8s:
+        state: present
+        wait: true
+        wait_condition:
+          type: Complete
+          status: "True"
+        wait_timeout: 120
+        definition:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: pg-rejoin-old-primary
+            namespace: "{{ k8s_namespace }}"
+          spec:
+            backoffLimit: 0
+            template:
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: rejoin
+                    image: postgres:16-alpine
+                    env:
+                      - name: PGPASSWORD
+                        value: "ReplPassword2026!"
+                    command:
+                      - /bin/sh
+                      - -c
+                      - |
+                        echo "Bereinige altes Datenverzeichnis und klone vom neuen Master (postgres-replica-svc)..."
+                        rm -rf /var/lib/postgresql/data/*
+                        pg_basebackup -h postgres-replica-svc -p 5432 -U replicator -D /var/lib/postgresql/data -Fp -Xs -P -R
+                        chown -R 70:70 /var/lib/postgresql/data
+                        chmod 0700 /var/lib/postgresql/data
+                        echo "Rejoin erfolgreich abgeschlossen!"
+                    volumeMounts:
+                      - name: primary-data
+                        mountPath: /var/lib/postgresql/data
+                volumes:
+                  - name: primary-data
+                    persistentVolumeClaim:
+                      claimName: postgres-data-pvc
+
+    - name: 6. Temporären Rejoin-Job aufräumen
+      kubernetes.core.k8s:
+        state: absent
+        api_version: batch/v1
+        kind: Job
+        name: pg-rejoin-old-primary
+        namespace: "{{ k8s_namespace }}"
+
+    - name: 7. Alten Primary (postgres-db) jetzt als neue Read-Replica starten
+      ansible.builtin.command: kubectl scale deployment/postgres-db --replicas=1 -n {{ k8s_namespace }}
+      changed_when: true
+
+    - name: 8. Warten, bis postgres-db als Read-Replica bereit ist
+      ansible.builtin.command: kubectl rollout status deployment/postgres-db -n {{ k8s_namespace }} --timeout=60s
+      changed_when: false
