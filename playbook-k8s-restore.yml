@@ -1,0 +1,105 @@
+---
+- name: PostgreSQL-Datenbank in Kubernetes aus dem neuesten Backup wiederherstellen
+  hosts: vm_local
+  become: false
+  vars:
+    k8s_namespace: "postgres-lab"
+    job_name: "postgres-manual-restore"
+    # Optional beim Aufruf übergebbar: -e "backup_file=labdb_20261209_141500.sql.gz"
+    backup_file: "latest"
+
+  tasks:
+    - name: 1. Eventuellen alten Restore-Job vorab bereinigen
+      kubernetes.core.k8s:
+        state: absent
+        api_version: batch/v1
+        kind: Job
+        name: "{{ job_name }}"
+        namespace: "{{ k8s_namespace }}"
+        wait: true
+
+    - name: 2. Restore-Job in Kubernetes starten und auf Abschluss warten
+      kubernetes.core.k8s:
+        state: present
+        wait: true
+        wait_condition:
+          type: Complete
+          status: "True"
+        wait_timeout: 120
+        definition:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: "{{ job_name }}"
+            namespace: "{{ k8s_namespace }}"
+          spec:
+            backoffLimit: 0
+            template:
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: pg-restore
+                    image: postgres:16-alpine
+                    env:
+                      - name: PGPASSWORD
+                        valueFrom:
+                          secretKeyRef:
+                            name: postgres-secret
+                            key: POSTGRES_PASSWORD
+                      - name: TARGET_FILE
+                        value: "{{ backup_file }}"
+                    command:
+                      - /bin/sh
+                      - -c
+                      - |
+                        if [ "$TARGET_FILE" = "latest" ]; then
+                          FILE=$(ls -t /backups/labdb_*.sql.gz | head -n 1)
+                        else
+                          FILE="/backups/${TARGET_FILE}"
+                        fi
+                        if [ ! -f "$FILE" ]; then
+                          echo "FEHLER: Backup-Datei $FILE nicht gefunden!"
+                          exit 1
+                        fi
+                        echo "Starte Restore aus: $FILE"
+                        gunzip -c "$FILE" | psql -h postgres-svc -U admin -d labdb
+                        echo "Restore erfolgreich abgeschlossen!"
+                    resources:
+                      requests:
+                        memory: "64Mi"
+                        cpu: "100m"
+                      limits:
+                        memory: "128Mi"
+                        cpu: "250m"
+                    volumeMounts:
+                      - name: backup-storage
+                        mountPath: /backups
+                volumes:
+                  - name: backup-storage
+                    persistentVolumeClaim:
+                      claimName: postgres-backup-pvc
+
+    - name: 3. Restore-Log auslesen
+      kubernetes.core.k8s_info:
+        kind: Pod
+        namespace: "{{ k8s_namespace }}"
+        label_selectors:
+          - "job-name={{ job_name }}"
+      register: restore_pods
+
+    - name: 4. Log-Ausgabe des Restore-Pods abrufen
+      ansible.builtin.command: "kubectl logs {{ restore_pods.resources[0].metadata.name }} -n {{ k8s_namespace }}"
+      register: restore_log
+      changed_when: false
+
+    - name: 5. Ergebnis im Terminal anzeigen
+      ansible.builtin.debug:
+        var: restore_log.stdout_lines
+
+    - name: 6. Temporären Restore-Job wieder aufräumen
+      kubernetes.core.k8s:
+        state: absent
+        api_version: batch/v1
+        kind: Job
+        name: "{{ job_name }}"
+        namespace: "{{ k8s_namespace }}"

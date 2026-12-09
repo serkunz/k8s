@@ -1,0 +1,67 @@
+---
+- name: Sauber zwischen Kubernetes (k3s) und lokalen Datenbanken wechseln
+  hosts: vm_local
+  become: true
+  vars:
+    # Standardmodus (wird beim Aufruf mit -e "target_mode=local" oder "target_mode=k8s" überschrieben)
+    target_mode: "k8s"
+
+  tasks:
+    - name: Prüfen, ob ein gültiger Modus übergeben wurde
+      ansible.builtin.assert:
+        that:
+          - target_mode in ['k8s', 'local']
+        fail_msg: "Bitte gib -e 'target_mode=k8s' oder -e 'target_mode=local' an."
+
+    # --- MODUS 1: KUBERNETES AKTIVIEREN (Lokale DBs aus) ---
+    - name: "[K8S-Modus] Lokale Oracle- und PostgreSQL-Dienste stoppen"
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      loop:
+        - oracle-free-23ai
+        - postgresql
+      when: target_mode == 'k8s'
+      failed_when: false
+
+    - name: "[K8S-Modus] Lokale Oracle SysV-Instanz deaktivieren"
+      ansible.builtin.command: chkconfig oracle-free-23ai off
+      when: target_mode == 'k8s'
+      failed_when: false
+      changed_when: false
+
+    - name: "[K8S-Modus] k3s starten"
+      ansible.builtin.systemd:
+        name: k3s
+        state: started
+      when: target_mode == 'k8s'
+
+    # --- MODUS 2: LOKALE DATENBANKEN AKTIVIEREN (k3s aus) ---
+    - name: "[Local-Modus] Kubernetes (k3s) stoppen, um RAM freizugeben"
+      ansible.builtin.systemd:
+        name: k3s
+        state: stopped
+        enabled: false
+      when: target_mode == 'local'
+
+    - name: "[Local-Modus] Lokales PostgreSQL starten"
+      ansible.builtin.systemd:
+        name: postgresql
+        state: started
+      when: target_mode == 'local'
+
+    - name: "[Local-Modus] Lokale Oracle 23ai Instanz starten"
+      ansible.builtin.command: /etc/init.d/oracle-free-23ai start
+      when: target_mode == 'local'
+      changed_when: true
+
+    # --- RAM-STATUS ANZEIGEN ---
+    - name: Aktuellen Arbeitsspeicher prüfen
+      ansible.builtin.command: free -h
+      register: mem_out
+      changed_when: false
+
+    - name: RAM-Übersicht ausgeben
+      ansible.builtin.debug:
+        var: mem_out.stdout_lines
