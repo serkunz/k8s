@@ -33,3 +33,10 @@ Umfassende Automatisierung für **Kubernetes (k3s)**, **Oracle Database 23ai Fre
 | **`patch_oracle_linux.yml`** | Patch-Management für Oracle Linux. | `ansible-playbook -i inventory.ini playbooks/patch_oracle_linux.yml --ask-become-pass` |
 | **`auto_migrate.yml` / `migrate_oracle_to_pg.yml`** | Automatisierte Datenmigration von Oracle nach PostgreSQL. | `ansible-playbook -i inventory.ini playbooks/auto_migrate.yml` |
 | **`run_db_sync.yml` / `run_python_app.yml`** | Datenbank-Synchronisation und Python-App-Ausführung. | `ansible-playbook -i inventory.ini playbooks/run_db_sync.yml` |
+
+### 3. High Availability & Failover (PostgreSQL Streaming Replication)
+
+| Playbook | Beschreibung | Aufruf |
+| :--- | :--- | :--- |
+| **`playbook-k8s-pg-ha.yml`** | Richtet PostgreSQL Streaming Replication (Primary + Read-Replica auf Port `30433`) ein. | `ansible-playbook -i inventory.ini playbooks/playbook-k8s-pg-ha.yml` |
+| **`playbook-k8s-pg-failover.yml`** | Simuliert Primary-Ausfall und befördert die Replica per `pg_promote()` zum neuen Primary. | `ansible-playbook -i inventory.ini playbooks/playbook-k8s-pg-failover.yml` |
