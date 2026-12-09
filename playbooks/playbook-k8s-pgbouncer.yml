@@ -47,6 +47,8 @@
                       value: "200"
                     - name: DEFAULT_POOL_SIZE
                       value: "20"
+                    - name: ADMIN_USERS
+                      value: "{{ pg_user }},pgbouncer"
                     - name: AUTH_TYPE
                       value: "scram-sha-256"
         ---
