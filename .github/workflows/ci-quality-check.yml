@@ -34,7 +34,7 @@ jobs:
 
       - name: 5. Ansible-Lint Best-Practices prüfen
         run: |
-          ansible-lint playbooks/*.yml || true
+          ansible-lint playbooks/*.yml
 
       - name: 6. Python-Skripte auf Syntaxfehler prüfen
         run: |

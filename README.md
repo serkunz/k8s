@@ -1,3 +1,5 @@
+[![Ansible & Python CI Check](https://github.com)](https://github.com)
+
 # Ansible, Kubernetes (k3s) & Database Automation Lab
 
 Umfassende Automatisierung für **Kubernetes (k3s)**, **Oracle Database 23ai Free** und **PostgreSQL 16** (inkl. Datenmigration, Sync, Backup/Restore und Patching) auf Oracle Linux.
