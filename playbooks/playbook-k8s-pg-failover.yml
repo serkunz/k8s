@@ -1,0 +1,59 @@
+---
+- name: PostgreSQL Failover in Kubernetes simulieren (Replica -> Primary via pg_promote)
+  hosts: vm_local
+  become: false
+  vars:
+    k8s_namespace: "postgres-lab"
+
+  tasks:
+    - name: 1. Ausfall des alten Primary simulieren (Replicas auf 0 skalieren)
+      ansible.builtin.command: kubectl scale deployment/postgres-db --replicas=0 -n {{ k8s_namespace }}
+      changed_when: true
+
+    - name: 2. Warten, bis der alte Primary Pod komplett beendet ist
+      ansible.builtin.command: kubectl rollout status deployment/postgres-db -n {{ k8s_namespace }} --timeout=60s
+      changed_when: false
+
+    - name: 3. Read-Replica via pg_promote() zum neuen Primary befördern
+      ansible.builtin.command: >
+        kubectl exec deployment/postgres-replica -n {{ k8s_namespace }} --
+        psql -U admin -d labdb -c "SELECT pg_promote();"
+      register: promote_result
+      changed_when: true
+
+    - name: 4. Kurze Pause für den Abschluss der Promotion
+      ansible.builtin.pause:
+        seconds: 3
+
+    - name: 5. Prüfen, ob die beförderte Instanz jetzt Schreibrechte hat (pg_is_in_recovery = f)
+      ansible.builtin.command: >
+        kubectl exec deployment/postgres-replica -n {{ k8s_namespace }} --
+        psql -U admin -d labdb -t -A -c "SELECT pg_is_in_recovery();"
+      register: recovery_status
+      changed_when: false
+      failed_when: recovery_status.stdout.strip() != "f"
+
+    - name: 6. Schreibtest nach Failover durchführen und Tabelle auslesen
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - exec
+          - deployment/postgres-replica
+          - -n
+          - "{{ k8s_namespace }}"
+          - --
+          - psql
+          - -U
+          - admin
+          - -d
+          - labdb
+          - -c
+          - "INSERT INTO ha_demo (msg) VALUES ('Failover erfolgreich: Neue Primary schreibt!');"
+          - -c
+          - "SELECT * FROM ha_demo;"
+      register: failover_verify
+      changed_when: true
+
+    - name: 7. Ergebnis des Failover-Tests ausgeben
+      ansible.builtin.debug:
+        var: failover_verify.stdout_lines
