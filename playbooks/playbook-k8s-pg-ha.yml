@@ -1,0 +1,141 @@
+---
+- name: PostgreSQL Streaming Replication (Primary + Read-Replica) in k3s simulieren
+  hosts: vm_local
+  become: false
+  vars:
+    k8s_namespace: "postgres-lab"
+
+  tasks:
+    - name: 1. Replikations-User und wal_level auf dem bestehenden Primary einrichten
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - exec
+          - deployment/postgres-db
+          - -n
+          - "{{ k8s_namespace }}"
+          - --
+          - psql
+          - -U
+          - admin
+          - -d
+          - labdb
+          - -c
+          - "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'replicator') THEN CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD 'ReplPassword2026!'; END IF; END $$;"
+          - -c
+          - "ALTER SYSTEM SET wal_level = 'replica';"
+          - -c
+          - "ALTER SYSTEM SET max_wal_senders = 4;"
+          - -c
+          - "ALTER SYSTEM SET hot_standby = 'on';"
+      changed_when: true
+
+    - name: 2. pg_hba.conf auf Primary für Replikations-Verbindungen aus dem Cluster öffnen
+      ansible.builtin.command: >
+        kubectl exec deployment/postgres-db -n {{ k8s_namespace }} --
+        sh -c "grep -q 'replication replicator' /var/lib/postgresql/data/pg_hba.conf ||
+        echo 'host replication replicator 0.0.0.0/0 scram-sha-256' >> /var/lib/postgresql/data/pg_hba.conf"
+      changed_when: true
+
+    - name: 3. Primary Pod neu starten, damit wal_level=replica aktiv wird
+      ansible.builtin.command: kubectl rollout restart deployment/postgres-db -n {{ k8s_namespace }}
+      changed_when: true
+
+    - name: 4. Warten, bis der Primary Pod wieder bereit ist
+      ansible.builtin.command: kubectl rollout status deployment/postgres-db -n {{ k8s_namespace }} --timeout=60s
+      changed_when: false
+
+    - name: 5. Eigenes PersistentVolumeClaim für die Read-Replica anlegen
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: postgres-replica-pvc
+            namespace: "{{ k8s_namespace }}"
+          spec:
+            accessModes:
+              - ReadWriteOnce
+            resources:
+              requests:
+                storage: 5Gi
+
+    - name: 6. Read-Replica Deployment ausrollen (klont Primary per pg_basebackup)
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: postgres-replica
+            namespace: "{{ k8s_namespace }}"
+          spec:
+            replicas: 1
+            strategy:
+              type: Recreate
+            selector:
+              matchLabels:
+                app: postgres-replica
+            template:
+              metadata:
+                labels:
+                  app: postgres-replica
+              spec:
+                initContainers:
+                  - name: init-basebackup
+                    image: postgres:16-alpine
+                    env:
+                      - name: PGPASSWORD
+                        value: "ReplPassword2026!"
+                    command:
+                      - /bin/sh
+                      - -c
+                      - |
+                        if [ ! -f /var/lib/postgresql/data/PG_VERSION ]; then
+                          echo "Erstelle Initial-Klon vom Primary..."
+                          until pg_isready -h postgres-svc -p 5432 -U admin; do sleep 2; done
+                          pg_basebackup -h postgres-svc -p 5432 -U replicator -D /var/lib/postgresql/data -Fp -Xs -P -R
+                          chown -R 70:70 /var/lib/postgresql/data
+                          chmod 0700 /var/lib/postgresql/data
+                        fi
+                    volumeMounts:
+                      - name: replica-data
+                        mountPath: /var/lib/postgresql/data
+                containers:
+                  - name: postgres-replica
+                    image: postgres:16-alpine
+                    ports:
+                      - containerPort: 5432
+                    resources:
+                      requests:
+                        memory: "128Mi"
+                        cpu: "200m"
+                      limits:
+                        memory: "256Mi"
+                        cpu: "500m"
+                    volumeMounts:
+                      - name: replica-data
+                        mountPath: /var/lib/postgresql/data
+                volumes:
+                  - name: replica-data
+                    persistentVolumeClaim:
+                      claimName: postgres-replica-pvc
+
+    - name: 7. NodePort Service für Read-Only-Zugriff auf Replica (Port 30433) anlegen
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: postgres-replica-svc
+            namespace: "{{ k8s_namespace }}"
+          spec:
+            type: NodePort
+            selector:
+              app: postgres-replica
+            ports:
+              - port: 5432
+                targetPort: 5432
+                nodePort: 30433
