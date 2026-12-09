@@ -1,0 +1,41 @@
+name: Ansible & Python CI Check
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  lint-and-syntax:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. Repository auschecken
+        uses: actions/checkout@v4
+
+      - name: 2. Python 3.12 einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 3. Ansible, ansible-lint und benötigte Collections installieren
+        run: |
+          python -m pip install --upgrade pip
+          pip install ansible ansible-lint yamllint kubernetes
+          ansible-galaxy collection install kubernetes.core ansible.posix
+
+      - name: 4. Ansible Syntax-Check für alle Playbooks ausführen
+        run: |
+          for playbook in playbooks/*.yml; do
+            echo "Prüfe Syntax von $playbook ..."
+            ansible-playbook -i inventory.ini --syntax-check "$playbook"
+          done
+
+      - name: 5. Ansible-Lint Best-Practices prüfen
+        run: |
+          ansible-lint playbooks/*.yml || true
+
+      - name: 6. Python-Skripte auf Syntaxfehler prüfen
+        run: |
+          python -m py_compile scripts/*.py
