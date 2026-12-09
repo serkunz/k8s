@@ -1,0 +1,76 @@
+---
+- name: Automatisierte PostgreSQL-Backups via Kubernetes CronJob einrichten
+  hosts: vm_local
+  become: false
+
+  tasks:
+    - name: 1. Eigenes PersistentVolumeClaim für Backup-Dateien anlegen
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: postgres-backup-pvc
+            namespace: postgres-lab
+          spec:
+            accessModes:
+              - ReadWriteOnce
+            resources:
+              requests:
+                storage: 2Gi
+
+    - name: 2. Kubernetes CronJob für tägliche pg_dump-Backups ausrollen
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: batch/v1
+          kind: CronJob
+          metadata:
+            name: postgres-daily-backup
+            namespace: postgres-lab
+          spec:
+            # Läuft täglich um 02:00 Uhr morgens
+            schedule: "0 2 * * *"
+            successfulJobsHistoryLimit: 3
+            failedJobsHistoryLimit: 2
+            jobTemplate:
+              spec:
+                template:
+                  spec:
+                    restartPolicy: OnFailure
+                    containers:
+                      - name: pg-backup
+                        image: postgres:16-alpine
+                        env:
+                          - name: PGPASSWORD
+                            valueFrom:
+                              secretKeyRef:
+                                name: postgres-secret
+                                key: POSTGRES_PASSWORD
+                        command:
+                          - /bin/sh
+                          - -c
+                          - |
+                            TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+                            BACKUP_FILE="/backups/labdb_${TIMESTAMP}.sql.gz"
+                            echo "Starte Backup nach ${BACKUP_FILE}..."
+                            pg_dump -h postgres-svc -U admin -d labdb | gzip > "${BACKUP_FILE}"
+                            # Alte Backups löschen, die älter als 7 Tage sind
+                            find /backups -name "labdb_*.sql.gz" -mtime +7 -delete
+                            echo "Backup erfolgreich abgeschlossen:"
+                            ls -lh /backups
+                        resources:
+                          requests:
+                            memory: "64Mi"
+                            cpu: "100m"
+                          limits:
+                            memory: "128Mi"
+                            cpu: "250m"
+                        volumeMounts:
+                          - name: backup-storage
+                            mountPath: /backups
+                    volumes:
+                      - name: backup-storage
+                        persistentVolumeClaim:
+                          claimName: postgres-backup-pvc
