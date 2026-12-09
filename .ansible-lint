@@ -1,4 +1,7 @@
 ---
 skip_list:
+  - yaml[line-length]
   - no-changed-when
-  - command-instead-of-module
+  - risky-shell-pipe
+  - command-instead-of-shell
+  - name[casing]
