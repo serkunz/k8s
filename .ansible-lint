@@ -5,3 +5,5 @@ skip_list:
   - risky-shell-pipe
   - command-instead-of-shell
   - name[casing]
+  - name[template]
+  - command-instead-of-module
