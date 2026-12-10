@@ -1,0 +1,68 @@
+---
+- name: ArgoCD (GitOps) auf K3s installieren und mit GitHub-Repo verknüpfen
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    argocd_namespace: argocd
+    repo_url: "https://github.com/serkunz/k8s.git"
+    argocd_manifest: "https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml"
+
+  tasks:
+    - name: 1. Namespace argocd anlegen
+      ansible.builtin.shell: kubectl create namespace {{ argocd_namespace }} --dry-run=client -o yaml | kubectl apply -f -
+      changed_when: false
+
+    - name: 2. Offizielles ArgoCD-Manifest anwenden
+      ansible.builtin.command: >
+        kubectl apply --server-side --force-conflicts -n {{ argocd_namespace }} -f {{ argocd_manifest }}
+      changed_when: true
+
+    - name: 3. ArgoCD Server-Service auf NodePort 30443 umstellen
+      ansible.builtin.command: >
+        kubectl patch svc argocd-server -n {{ argocd_namespace }}
+        -p '{"spec": {"type": "NodePort", "ports": [{"name": "https", "port": 443, "protocol": "TCP", "targetPort": 8080, "nodePort": 30443}]}}'
+      changed_when: true
+
+    - name: 4. Warten, bis argocd-server und repo-server bereit sind
+      ansible.builtin.command: >
+        kubectl rollout status deployment/{{ item }} -n {{ argocd_namespace }} --timeout=180s
+      loop:
+        - argocd-server
+        - argocd-repo-server
+
+    - name: 5. ArgoCD Application für gitops-apps/demo-app mit Auto-Sync anlegen
+      ansible.builtin.shell: |
+        cat << 'K8S' | kubectl apply -n {{ argocd_namespace }} -f -
+        apiVersion: argoproj.io/v1alpha1
+        kind: Application
+        metadata:
+          name: k8s-lab-gitops
+        spec:
+          project: default
+          source:
+            repoURL: {{ repo_url }}
+            targetRevision: main
+            path: gitops-apps/demo-app
+          destination:
+            server: https://kubernetes.default.svc
+            namespace: postgres-lab
+          syncPolicy:
+            automated:
+              prune: true
+              selfHeal: true
+        K8S
+
+    - name: 6. Initiales ArgoCD Admin-Passwort auslesen
+      ansible.builtin.command: >
+        kubectl -n {{ argocd_namespace }} get secret argocd-initial-admin-secret
+        -o jsonpath="{.data.password}"
+      register: argocd_pwd_b64
+      changed_when: false
+
+    - name: 7. Zugangsdaten ausgeben
+      ansible.builtin.debug:
+        msg:
+          - "ArgoCD UI erreichbar unter: https://localhost:30443 (via SSH-Tunnel -L 30443:127.0.0.1:30443)"
+          - "Username: admin"
+          - "Initial Password: {{ argocd_pwd_b64.stdout | b64decode }}"

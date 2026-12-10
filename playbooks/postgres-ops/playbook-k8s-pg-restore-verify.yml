@@ -1,0 +1,66 @@
+---
+- name: PostgreSQL Backup-Restore & Disaster-Recovery-Verifizierung
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  vars:
+    k8s_namespace: postgres-lab
+    pg_user: admin
+    verify_db: labdb_restore_test
+    pg_password: "{{ lookup('env', 'PGPASSWORD') | default('postgresk', true) }}"
+    backup_dir: "{{ ansible_env.HOME }}/pg-backups"
+
+  tasks:
+    - name: 1. Neueste Backup-Datei (.dump) im Backup-Ordner suchen
+      ansible.builtin.find:
+        paths: "{{ backup_dir }}"
+        patterns: "*.dump"
+      register: found_dumps
+
+    - name: 2. Abbrechen, falls kein Backup gefunden wurde
+      ansible.builtin.fail:
+        msg: "Keine .dump-Datei in {{ backup_dir }} gefunden!"
+      when: found_dumps.matched == 0
+
+    - name: 3. Neuesten Dump-Pfad und aktiven Primary-Pod ermitteln
+      ansible.builtin.set_fact:
+        latest_dump: "{{ (found_dumps.files | sort(attribute='mtime', reverse=true) | first).path }}"
+
+    - name: 4. Testdatenbank ({{ verify_db }}) auf dem Primary frisch anlegen
+      ansible.builtin.shell: |
+        kubectl exec deployment/postgres-db -n {{ k8s_namespace }} -- \
+          env PGPASSWORD="{{ pg_password }}" psql -h postgres-rw-svc -U {{ pg_user }} -d postgres \
+          -c "DROP DATABASE IF EXISTS {{ verify_db }};" \
+          -c "CREATE DATABASE {{ verify_db }};"
+      changed_when: true
+
+    - name: 5. Dump-Datei in den Pod kopieren und per pg_restore einspielen
+      ansible.builtin.shell: |
+        POD=$(kubectl get pod -n {{ k8s_namespace }} -l app=postgres-db -o jsonpath='{.items[0].metadata.name}')
+        kubectl cp "{{ latest_dump }}" "{{ k8s_namespace }}/$POD:/tmp/dr_verify.dump"
+        kubectl exec "$POD" -n {{ k8s_namespace }} -- \
+          env PGPASSWORD="{{ pg_password }}" pg_restore -h postgres-rw-svc -U {{ pg_user }} -d {{ verify_db }} --no-owner /tmp/dr_verify.dump || true
+        kubectl exec "$POD" -n {{ k8s_namespace }} -- rm -f /tmp/dr_verify.dump
+      changed_when: true
+
+    - name: 6. Wiederhergestellte Tabellen und Extensions verifizieren
+      ansible.builtin.command: >
+        kubectl exec deployment/postgres-db -n {{ k8s_namespace }} --
+        env PGPASSWORD="{{ pg_password }}" psql -h postgres-rw-svc -U {{ pg_user }} -d {{ verify_db }}
+        -c "SELECT extname, extversion FROM pg_extension;"
+        -c "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public';"
+      register: verify_out
+      changed_when: false
+
+    - name: 7. Testdatenbank nach erfolgreicher Prüfung wieder löschen
+      ansible.builtin.command: >
+        kubectl exec deployment/postgres-db -n {{ k8s_namespace }} --
+        env PGPASSWORD="{{ pg_password }}" psql -h postgres-rw-svc -U {{ pg_user }} -d postgres
+        -c "DROP DATABASE IF EXISTS {{ verify_db }};"
+      changed_when: true
+
+    - name: 8. DR-Prüfbericht ausgeben
+      ansible.builtin.debug:
+        msg:
+          - "Geprüftes Backup: {{ latest_dump }}"
+          - "{{ verify_out.stdout_lines }}"
