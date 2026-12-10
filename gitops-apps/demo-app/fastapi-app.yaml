@@ -8,20 +8,16 @@ data:
     import os
     import socket
     import psycopg
+    from pydantic import BaseModel
     from fastapi import FastAPI, HTTPException
 
     app = FastAPI(title="PostgreSQL & PgBouncer GitOps Demo API")
 
-    @app.get("/")
-    def root():
-        return {
-            "status": "online",
-            "pod": socket.gethostname(),
-            "endpoints": ["/", "/db-check", "/docs"]
-        }
+    class ItemIn(BaseModel):
+        name: str
+        description: str = "Created via GitOps FastAPI"
 
-    @app.get("/db-check")
-    def db_check():
+    def get_conn():
         conn_str = (
             f"host={os.getenv('DB_HOST', 'pgbouncer-svc')} "
             f"port={os.getenv('DB_PORT', '5432')} "
@@ -29,18 +25,90 @@ data:
             f"user={os.getenv('POSTGRES_USER', 'admin')} "
             f"password={os.getenv('POSTGRES_PASSWORD', '')}"
         )
+        return psycopg.connect(conn_str, connect_timeout=3)
+
+    @app.on_event("startup")
+    def init_db():
         try:
-            with psycopg.connect(conn_str, connect_timeout=3) as conn:
+            with get_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("""
+                        CREATE TABLE IF NOT EXISTS gitops_items (
+                            id SERIAL PRIMARY KEY,
+                            name TEXT NOT NULL,
+                            description TEXT,
+                            created_by_pod TEXT,
+                            created_at TIMESTAMPTZ DEFAULT now()
+                        );
+                    """)
+                    conn.commit()
+        except Exception as e:
+            print(f"Startup DB init warning: {e}")
+
+    @app.get("/")
+    def root():
+        return {
+            "status": "online",
+            "pod": socket.gethostname(),
+            "endpoints": ["/", "/db-check", "/items", "/docs"]
+        }
+
+    @app.get("/db-check")
+    def db_check():
+        try:
+            with get_conn() as conn:
                 with conn.cursor() as cur:
                     cur.execute("SELECT version(), now(), inet_server_addr();")
                     row = cur.fetchone()
                     return {
                         "database_connected": True,
                         "via": "pgbouncer-svc",
+                        "served_by_pod": socket.gethostname(),
                         "postgres_version": row[0].split(",")[0],
                         "server_time": str(row[1]),
                         "primary_pod_ip": str(row[2])
                     }
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/items")
+    def create_item(item: ItemIn):
+        try:
+            with get_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO gitops_items (name, description, created_by_pod) VALUES (%s, %s, %s) RETURNING id, created_at;",
+                        (item.name, item.description, socket.gethostname())
+                    )
+                    row = cur.fetchone()
+                    conn.commit()
+                    return {
+                        "id": row[0],
+                        "name": item.name,
+                        "description": item.description,
+                        "created_by_pod": socket.gethostname(),
+                        "created_at": str(row[1])
+                    }
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/items")
+    def list_items():
+        try:
+            with get_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT id, name, description, created_by_pod, created_at FROM gitops_items ORDER BY id DESC LIMIT 20;")
+                    rows = cur.fetchall()
+                    return [
+                        {
+                            "id": r[0],
+                            "name": r[1],
+                            "description": r[2],
+                            "created_by_pod": r[3],
+                            "created_at": str(r[4])
+                        }
+                        for r in rows
+                    ]
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
 ---
@@ -71,6 +139,13 @@ spec:
               uvicorn main:app --host 0.0.0.0 --port 8000 --app-dir /app
           ports:
             - containerPort: 8000
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
           env:
             - name: DB_HOST
               value: "pgbouncer-svc"
@@ -100,3 +175,23 @@ spec:
     - port: 8000
       targetPort: 8000
       nodePort: 30800
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: fastapi-demo-hpa
+  namespace: postgres-lab
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: fastapi-demo
+  minReplicas: 1
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 50
