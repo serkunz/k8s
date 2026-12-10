@@ -1,0 +1,108 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fastapi-demo-code
+  namespace: postgres-lab
+data:
+  main.py: |
+    import os
+    import socket
+    import psycopg
+    from fastapi import FastAPI, HTTPException
+
+    app = FastAPI(title="CloudNativePG GitOps Demo API")
+
+    @app.get("/")
+    def root():
+        return {
+            "status": "online",
+            "pod": socket.gethostname(),
+            "endpoints": ["/", "/db-check", "/docs"]
+        }
+
+    @app.get("/db-check")
+    def db_check():
+        conn_str = (
+            f"host={os.getenv('DB_HOST', 'pg-lab-cluster-rw')} "
+            f"port={os.getenv('DB_PORT', '5432')} "
+            f"dbname={os.getenv('DB_NAME', 'app')} "
+            f"user={os.getenv('DB_USER', 'app')} "
+            f"password={os.getenv('DB_PASS', '')}"
+        )
+        try:
+            with psycopg.connect(conn_str, connect_timeout=3) as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT version(), now(), inet_server_addr();")
+                    row = cur.fetchone()
+                    return {
+                        "database_connected": True,
+                        "postgres_version": row[0].split(",")[0],
+                        "server_time": str(row[1]),
+                        "primary_pod_ip": str(row[2])
+                    }
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fastapi-demo
+  namespace: postgres-lab
+  labels:
+    app: fastapi-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fastapi-demo
+  template:
+    metadata:
+      labels:
+        app: fastapi-demo
+    spec:
+      containers:
+        - name: api
+          image: python:3.12-slim
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              pip install --no-cache-dir fastapi uvicorn "psycopg[binary]" && \
+              uvicorn main:app --host 0.0.0.0 --port 8000 --app-dir /app
+          ports:
+            - containerPort: 8000
+          env:
+            - name: DB_HOST
+              value: "pg-lab-cluster-rw"
+            - name: DB_NAME
+              value: "app"
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: pg-lab-cluster-app
+                  key: username
+            - name: DB_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: pg-lab-cluster-app
+                  key: password
+          volumeMounts:
+            - name: app-code
+              mountPath: /app
+      volumes:
+        - name: app-code
+          configMap:
+            name: fastapi-demo-code
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fastapi-demo-svc
+  namespace: postgres-lab
+spec:
+  type: NodePort
+  selector:
+    app: fastapi-demo
+  ports:
+    - port: 8000
+      targetPort: 8000
+      nodePort: 30800
