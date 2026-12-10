@@ -10,7 +10,7 @@ data:
     import psycopg
     from fastapi import FastAPI, HTTPException
 
-    app = FastAPI(title="CloudNativePG GitOps Demo API")
+    app = FastAPI(title="PostgreSQL & PgBouncer GitOps Demo API")
 
     @app.get("/")
     def root():
@@ -23,11 +23,11 @@ data:
     @app.get("/db-check")
     def db_check():
         conn_str = (
-            f"host={os.getenv('DB_HOST', 'pg-lab-cluster-rw')} "
+            f"host={os.getenv('DB_HOST', 'pgbouncer-svc')} "
             f"port={os.getenv('DB_PORT', '5432')} "
-            f"dbname={os.getenv('DB_NAME', 'app')} "
-            f"user={os.getenv('DB_USER', 'app')} "
-            f"password={os.getenv('DB_PASS', '')}"
+            f"dbname={os.getenv('POSTGRES_DB', 'labdb')} "
+            f"user={os.getenv('POSTGRES_USER', 'admin')} "
+            f"password={os.getenv('POSTGRES_PASSWORD', '')}"
         )
         try:
             with psycopg.connect(conn_str, connect_timeout=3) as conn:
@@ -36,6 +36,7 @@ data:
                     row = cur.fetchone()
                     return {
                         "database_connected": True,
+                        "via": "pgbouncer-svc",
                         "postgres_version": row[0].split(",")[0],
                         "server_time": str(row[1]),
                         "primary_pod_ip": str(row[2])
@@ -72,19 +73,12 @@ spec:
             - containerPort: 8000
           env:
             - name: DB_HOST
-              value: "pg-lab-cluster-rw"
-            - name: DB_NAME
-              value: "app"
-            - name: DB_USER
-              valueFrom:
-                secretKeyRef:
-                  name: pg-lab-cluster-app
-                  key: username
-            - name: DB_PASS
-              valueFrom:
-                secretKeyRef:
-                  name: pg-lab-cluster-app
-                  key: password
+              value: "pgbouncer-svc"
+            - name: DB_PORT
+              value: "5432"
+          envFrom:
+            - secretRef:
+                name: postgres-secret
           volumeMounts:
             - name: app-code
               mountPath: /app
