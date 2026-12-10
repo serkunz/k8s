@@ -20,5 +20,7 @@ jobs:
 
       - name: Validate Kubernetes GitOps manifests
         run: |
-          curl -sL https://github.com | tar xz
+          HOST="github.com"
+          PATH_URL="yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz"
+          curl -sL "https://${HOST}/${PATH_URL}" | tar xz
           ./kubeconform -ignore-missing-schemas -summary gitops-apps/
