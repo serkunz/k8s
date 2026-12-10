@@ -23,7 +23,7 @@ data:
     @app.get("/db-check")
     def db_check():
         conn_str = (
-            f"host={os.getenv('DB_HOST', 'pgbouncer-svc')} "
+            f"host={os.getenv('DB_HOST', 'postgres-rw-svc')} "
             f"port={os.getenv('DB_PORT', '5432')} "
             f"dbname={os.getenv('POSTGRES_DB', 'labdb')} "
             f"user={os.getenv('POSTGRES_USER', 'admin')} "
@@ -36,7 +36,7 @@ data:
                     row = cur.fetchone()
                     return {
                         "database_connected": True,
-                        "via": "pgbouncer-svc",
+                        "via": "postgres-rw-svc",
                         "postgres_version": row[0].split(",")[0],
                         "server_time": str(row[1]),
                         "primary_pod_ip": str(row[2])
@@ -73,7 +73,7 @@ spec:
             - containerPort: 8000
           env:
             - name: DB_HOST
-              value: "pgbouncer-svc"
+              value: "postgres-rw-svc"
             - name: DB_PORT
               value: "5432"
           envFrom:
