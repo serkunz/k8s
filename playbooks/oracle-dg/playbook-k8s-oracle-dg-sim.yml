@@ -1,0 +1,210 @@
+---
+- name: Oracle Data Guard (Primary + Physical Standby) Simulation auf K3s deployen
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    k8s_namespace: oracle-dg-sim
+
+  tasks:
+    - name: 1. Namespace für Oracle Data Guard Simulation erstellen
+      ansible.builtin.shell: kubectl create namespace {{ k8s_namespace }} --dry-run=client -o yaml | kubectl apply -f -
+      changed_when: false
+
+    - name: 2. ConfigMap mit Data-Guard-Engine (SCN, Redo-Shipping, MRP0 & Switchover) anlegen
+      ansible.builtin.shell: |
+        cat << 'K8S' | kubectl apply -n {{ k8s_namespace }} -f -
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: dg-sim-code
+        data:
+          dg_node.py: |
+            import os, json, time, urllib.request
+            from http.server import BaseHTTPRequestHandler, HTTPServer
+
+            NODE_NAME = os.environ.get("NODE_NAME", "ORCL_A")
+            PEER_URL = os.environ.get("PEER_URL", "")
+            state = {
+                "db_unique_name": NODE_NAME,
+                "database_role": os.environ.get("INIT_ROLE", "PRIMARY"),
+                "open_mode": "READ WRITE" if os.environ.get("INIT_ROLE") == "PRIMARY" else "MOUNTED",
+                "scn": 1000,
+                "mrp_status": "N/A (PRIMARY)" if os.environ.get("INIT_ROLE") == "PRIMARY" else "APPLYING_LOG (MRP0)",
+                "data": []
+            }
+
+            def ship_redo(entry):
+                if not PEER_URL:
+                    return
+                try:
+                    req = urllib.request.Request(
+                        f"{PEER_URL}/redo",
+                        data=json.dumps(entry).encode(),
+                        headers={"Content-Type": "application/json"}
+                    )
+                    urllib.request.urlopen(req, timeout=2)
+                except Exception as e:
+                    print("Redo transport warning:", e, flush=True)
+
+            class Handler(BaseHTTPRequestHandler):
+                def _send(self, code, payload):
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps(payload, indent=2).encode())
+
+                def do_GET(self):
+                    if self.path == "/v$database":
+                        self._send(200, {
+                            "DB_UNIQUE_NAME": state["db_unique_name"],
+                            "DATABASE_ROLE": state["database_role"],
+                            "OPEN_MODE": state["open_mode"],
+                            "CURRENT_SCN": state["scn"],
+                            "MANAGED_RECOVERY": state["mrp_status"],
+                            "ROW_COUNT": len(state["data"])
+                        })
+                    elif self.path == "/data":
+                        self._send(200, {"scn": state["scn"], "rows": state["data"]})
+                    else:
+                        self._send(404, {"error": "ORA-00942: table or view does not exist"})
+
+                def do_POST(self):
+                    length = int(self.headers.get("Content-Length", 0))
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                    if self.path == "/insert":
+                        if state["database_role"] != "PRIMARY":
+                            self._send(403, {"error": "ORA-16000: database or pluggable database open for read-only access"})
+                            return
+                        state["scn"] += 1
+                        row = {"scn": state["scn"], "payload": body.get("payload", "tx"), "ts": time.strftime("%H:%M:%S")}
+                        state["data"].append(row)
+                        ship_redo(row)
+                        self._send(200, {"status": "COMMITTED", "scn": state["scn"]})
+                    elif self.path == "/redo":
+                        if state["database_role"] == "PHYSICAL STANDBY":
+                            state["scn"] = body["scn"]
+                            state["data"].append(body)
+                        self._send(200, {"status": "REDO_APPLIED", "scn": state["scn"]})
+                    elif self.path == "/role":
+                        new_role = body.get("role")
+                        state["database_role"] = new_role
+                        state["open_mode"] = "READ WRITE" if new_role == "PRIMARY" else "MOUNTED"
+                        state["mrp_status"] = "N/A (PRIMARY)" if new_role == "PRIMARY" else "APPLYING_LOG (MRP0)"
+                        self._send(200, {"status": "ROLE_CHANGED", "new_role": new_role})
+
+                def log_message(self, format, *args):
+                    return
+
+            HTTPServer(("0.0.0.0", 1521), Handler).serve_forever()
+        K8S
+
+    - name: 3. Pods & Services für Primary (ORCL_A) und Standby (ORCL_B) deployen
+      ansible.builtin.shell: |
+        cat << 'K8S' | kubectl apply -n {{ k8s_namespace }} -f -
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: oracle-dg-a
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: oracle-dg-a
+          template:
+            metadata:
+              labels:
+                app: oracle-dg-a
+            spec:
+              containers:
+                - name: oracle-sim
+                  image: python:3.12-alpine
+                  command: ["python", "/app/dg_node.py"]
+                  env:
+                    - name: NODE_NAME
+                      value: "ORCL_A"
+                    - name: INIT_ROLE
+                      value: "PRIMARY"
+                    - name: PEER_URL
+                      value: "http://oracle-dg-b-svc:1521"
+                  volumeMounts:
+                    - name: code
+                      mountPath: /app
+              volumes:
+                - name: code
+                  configMap:
+                    name: dg-sim-code
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: oracle-dg-b
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: oracle-dg-b
+          template:
+            metadata:
+              labels:
+                app: oracle-dg-b
+            spec:
+              containers:
+                - name: oracle-sim
+                  image: python:3.12-alpine
+                  command: ["python", "/app/dg_node.py"]
+                  env:
+                    - name: NODE_NAME
+                      value: "ORCL_B"
+                    - name: INIT_ROLE
+                      value: "PHYSICAL STANDBY"
+                    - name: PEER_URL
+                      value: "http://oracle-dg-a-svc:1521"
+                  volumeMounts:
+                    - name: code
+                      mountPath: /app
+              volumes:
+                - name: code
+                  configMap:
+                    name: dg-sim-code
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: oracle-dg-a-svc
+        spec:
+          selector:
+            app: oracle-dg-a
+          ports:
+            - port: 1521
+              targetPort: 1521
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: oracle-dg-b-svc
+        spec:
+          selector:
+            app: oracle-dg-b
+          ports:
+            - port: 1521
+              targetPort: 1521
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: oracle-dg-rw-svc
+        spec:
+          selector:
+            app: oracle-dg-a
+          ports:
+            - port: 1521
+              targetPort: 1521
+        K8S
+
+    - name: 4. Warten, bis beide Data-Guard-Instanzen bereit sind
+      ansible.builtin.command: >
+        kubectl rollout status deployment/{{ item }} -n {{ k8s_namespace }} --timeout=60s
+      loop:
+        - oracle-dg-a
+        - oracle-dg-b

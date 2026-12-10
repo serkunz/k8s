@@ -1,0 +1,55 @@
+---
+- name: Oracle Data Guard Switchover (Primary <-> Physical Standby) durchführen
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    k8s_namespace: oracle-dg-sim
+
+  tasks:
+    - name: 1. Aktuelle Rolle von oracle-dg-a (ORCL_A) abfragen
+      ansible.builtin.command: >
+        kubectl exec deployment/oracle-dg-a -n {{ k8s_namespace }} --
+        wget -qO- http://oracle-dg-a-svc:1521/v$database
+      register: dg_a_raw
+      changed_when: false
+
+    - name: 2. Alten und neuen Primary bestimmen
+      ansible.builtin.set_fact:
+        dg_a_info: "{{ dg_a_raw.stdout | from_json }}"
+        old_primary: "{{ 'oracle-dg-a' if (dg_a_raw.stdout | from_json).DATABASE_ROLE == 'PRIMARY' else 'oracle-dg-b' }}"
+        new_primary: "{{ 'oracle-dg-b' if (dg_a_raw.stdout | from_json).DATABASE_ROLE == 'PRIMARY' else 'oracle-dg-a' }}"
+
+    - name: 3. Geplanten Switchover-Pfad anzeigen
+      ansible.builtin.debug:
+        msg: "Switchover: {{ old_primary }} (PRIMARY) -> PHYSICAL STANDBY | {{ new_primary }} (STANDBY) -> PRIMARY"
+
+    - name: 4. Alten Primary in PHYSICAL STANDBY (MOUNTED) versetzen
+      ansible.builtin.command: >
+        kubectl exec deployment/{{ old_primary }} -n {{ k8s_namespace }} --
+        wget -qO- --post-data='{"role":"PHYSICAL STANDBY"}' http://{{ old_primary }}-svc:1521/role
+
+    - name: 5. Bisherigen Standby zum neuen PRIMARY (READ WRITE) hochstufen
+      ansible.builtin.command: >
+        kubectl exec deployment/{{ new_primary }} -n {{ k8s_namespace }} --
+        wget -qO- --post-data='{"role":"PRIMARY"}' http://{{ new_primary }}-svc:1521/role
+
+    - name: 6. Schreib-Service (oracle-dg-rw-svc) auf den neuen Primary umschwenken
+      ansible.builtin.command: >
+        kubectl patch service oracle-dg-rw-svc -n {{ k8s_namespace }}
+        -p '{"spec":{"selector":{"app":"{{ new_primary }}"}}}'
+
+    - name: 7. Neuen V$DATABASE-Status beider Instanzen abrufen
+      ansible.builtin.command: >
+        kubectl exec deployment/oracle-dg-a -n {{ k8s_namespace }} --
+        wget -qO- http://{{ item }}-svc:1521/v$database
+      loop:
+        - oracle-dg-a
+        - oracle-dg-b
+      register: post_status
+      changed_when: false
+
+    - name: 8. Ergebnis nach Switchover ausgeben
+      ansible.builtin.debug:
+        msg: "{{ item.stdout | from_json }}"
+      loop: "{{ post_status.results }}"
