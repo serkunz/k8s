@@ -31,7 +31,7 @@
         timeout: 90
 
     - name: "4. [Phase 1] Tabellen aus Oracle 23ai ins Staging (/tmp/oracle_staging) exportieren"
-      ansible.builtin.command: /usr/bin/python3.11 {{ playbook_dir }}/../scripts/migrate_staged.py export
+      ansible.builtin.command: /usr/bin/python3.11 {{ playbook_dir }}/../../scripts/migrate_staged.py export
       environment:
         ORA_USER: "{{ ora_user }}"
         ORA_PWD: "{{ ora_pwd }}"
@@ -67,7 +67,7 @@
         - 30434
 
     - name: "9. [Phase 2] Exportierte Daten per COPY in Kubernetes PostgreSQL (Port 30434) importieren"
-      ansible.builtin.command: /usr/bin/python3.11 {{ playbook_dir }}/../scripts/migrate_staged.py import
+      ansible.builtin.command: /usr/bin/python3.11 {{ playbook_dir }}/../../scripts/migrate_staged.py import
       environment:
         PG_DSN: "{{ pg_dsn }}"
         MIGRATE_TABLES: "{{ migrate_tables }}"

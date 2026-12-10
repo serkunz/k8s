@@ -20,7 +20,7 @@
   tasks:
     - name: 1. Schema automatisch erstellen, Daten kopieren & pruefen
       ansible.builtin.command:
-        cmd: /usr/bin/python3.11 {{ playbook_dir }}/../scripts/auto_migrate.py
+        cmd: /usr/bin/python3.11 {{ playbook_dir }}/../../scripts/auto_migrate.py
       environment:
         ORA_USER: "{{ ora_user }}"
         ORA_PWD: "{{ ora_pwd }}"

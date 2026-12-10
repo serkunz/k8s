@@ -20,7 +20,7 @@
   tasks:
     - name: 1. Daten per Python (oracledb -> psycopg COPY) migrieren & validieren
       ansible.builtin.command:
-        cmd: /usr/bin/python3.11 {{ playbook_dir }}/../scripts/migrate_data.py
+        cmd: /usr/bin/python3.11 {{ playbook_dir }}/../../scripts/migrate_data.py
       environment:
         ORA_USER: "{{ ora_user }}"
         ORA_PWD: "{{ ora_pwd }}"
