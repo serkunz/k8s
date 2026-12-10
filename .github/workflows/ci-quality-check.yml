@@ -27,14 +27,14 @@ jobs:
 
       - name: 4. Ansible Syntax-Check für alle Playbooks ausführen
         run: |
-          for playbook in playbooks/*.yml; do
+          for playbook in playbooks/*/*.yml; do
             echo "Prüfe Syntax von $playbook ..."
             ansible-playbook -i inventory.ini --syntax-check "$playbook"
           done
 
       - name: 5. Ansible-Lint Best-Practices prüfen
         run: |
-          ansible-lint playbooks/*.yml
+          ansible-lint playbooks/*/*.yml
 
       - name: 6. Python-Skripte auf Syntaxfehler prüfen
         run: |
