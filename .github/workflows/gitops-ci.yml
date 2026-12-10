@@ -19,7 +19,6 @@ jobs:
           config_data: "{extends: relaxed, rules: {line-length: disable}}"
 
       - name: Validate Kubernetes GitOps manifests
-        uses: yannh/kubeconform@v0.6.7
-        with:
-          files: gitops-apps/
-          ignore_missing_schemas: true
+        run: |
+          curl -sL https://github.com | tar xz
+          ./kubeconform -ignore-missing-schemas -summary gitops-apps/
